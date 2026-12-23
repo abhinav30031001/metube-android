@@ -45,7 +45,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.ui.zIndex
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Subscriptions
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -364,70 +369,6 @@ fun MeTubeApp(isInPipMode: Boolean) {
         }
     }
 
-    pendingUpdate?.let { info ->
-        AlertDialog(
-            onDismissRequest = { if (!isDownloadingUpdate) { pendingUpdate = null; updateError = null } },
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Update available: v${info.versionName}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (info.releaseNotes.isNotBlank()) {
-                        Text(
-                            text = info.releaseNotes.take(600),
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        Text("A newer version of MeTube is ready to install.", fontSize = 13.sp)
-                    }
-                    if (isDownloadingUpdate) {
-                        LinearProgressIndicator(
-                            progress = { (updateDownloadPct / 100f).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = YtPrimaryRed
-                        )
-                        Text("Downloading… $updateDownloadPct%", fontSize = 12.sp)
-                    }
-                    updateError?.let { err ->
-                        Text(err, color = YtPrimaryRed, fontSize = 12.sp)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !isDownloadingUpdate,
-                    onClick = {
-                        updateError = null
-                        isDownloadingUpdate = true
-                        updateDownloadPct = 0
-                        updateScope.launch {
-                            val res = AppUpdater.downloadAndVerify(context, info) { pct ->
-                                updateDownloadPct = pct
-                            }
-                            isDownloadingUpdate = false
-                            res.onSuccess { apkFile ->
-                                when (val install = AppUpdater.launchInstall(context, apkFile)) {
-                                    is AppUpdater.InstallResult.Launched -> pendingUpdate = null
-                                    is AppUpdater.InstallResult.PermissionSettingsOpened -> {
-                                        updateError = "Allow 'Install unknown apps' for MeTube, then tap Install again."
-                                    }
-                                    is AppUpdater.InstallResult.Error -> updateError = install.message
-                                }
-                            }.onFailure { err ->
-                                updateError = err.message ?: "Update download failed"
-                            }
-                        }
-                    }
-                ) { Text(if (isDownloadingUpdate) "Downloading…" else "Install", color = YtPrimaryRed) }
-            },
-            dismissButton = {
-                if (!isDownloadingUpdate) {
-                    TextButton(onClick = { pendingUpdate = null; updateError = null }) { Text("Later") }
-                }
-            }
-        )
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -665,6 +606,129 @@ fun MeTubeApp(isInPipMode: Boolean) {
         if (isInPipMode) {
             Box(modifier = Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)) {
                 VideoPlayerOverlay(isInPipMode = true)
+            }
+        }
+        if (!isInPipMode) {
+            pendingUpdate?.let { info ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .fillMaxWidth()
+                        .zIndex(10f)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SystemUpdate,
+                                contentDescription = null,
+                                tint = YtPrimaryRed,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isDownloadingUpdate) {
+                                        if (updateDownloadPct < 100) "Downloading ${info.tagName}… $updateDownloadPct%"
+                                        else "Verified! Opening installer…"
+                                    } else {
+                                        "Update ${info.tagName} available"
+                                    },
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = updateError ?: if (isDownloadingUpdate) {
+                                        "Checking release key signature"
+                                    } else {
+                                        "Tap to install · notes in Settings"
+                                    },
+                                    color = if (updateError != null) YtPrimaryRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            if (!isDownloadingUpdate) {
+                                Button(
+                                    onClick = {
+                                        isDownloadingUpdate = true
+                                        updateError = null
+                                        updateDownloadPct = 0
+                                        updateScope.launch {
+                                            val res = AppUpdater.downloadAndVerify(context, info) { pct ->
+                                                updateDownloadPct = pct
+                                            }
+                                            isDownloadingUpdate = false
+                                            res.onSuccess { apkFile ->
+                                                when (val install = AppUpdater.launchInstall(context, apkFile)) {
+                                                    is AppUpdater.InstallResult.Launched -> pendingUpdate = null
+                                                    is AppUpdater.InstallResult.PermissionSettingsOpened -> {
+                                                        android.widget.Toast.makeText(
+                                                            context,
+                                                            "Allow installs from this app, then tap Update again.",
+                                                            android.widget.Toast.LENGTH_LONG
+                                                        ).show()
+                                                    }
+                                                    is AppUpdater.InstallResult.Error -> updateError = install.message
+                                                }
+                                            }.onFailure { err ->
+                                                updateError = err.message ?: "Update failed"
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = YtPrimaryRed),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(
+                                        text = "Update",
+                                        color = androidx.compose.ui.graphics.Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        pendingUpdate = null
+                                        updateError = null
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Dismiss update",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (isDownloadingUpdate) {
+                            LinearProgressIndicator(
+                                progress = { (updateDownloadPct / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.dp),
+                                color = YtPrimaryRed,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                            )
+                        }
+                    }
+                }
             }
         }
     }

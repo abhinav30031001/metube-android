@@ -8,6 +8,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -371,25 +373,44 @@ fun SettingsScreen(
                     AlertDialog(
                         onDismissRequest = { if (!downloadingUpdate) { availableUpdate = null; updateErr = null } },
                         containerColor = MaterialTheme.colorScheme.surface,
-                        title = { Text("Update available: v${info.versionName}") },
+                        title = { Text("Update available (v${info.versionName})", fontWeight = FontWeight.Bold) },
                         text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val sizeText = if (info.apkSizeBytes > 0L) {
+                                    val mb = info.apkSizeBytes / (1024.0 * 1024.0)
+                                    String.format(Locale.US, "%.1f MB", mb)
+                                } else {
+                                    "Verified APK"
+                                }
+                                Text(
+                                    text = "Installed: v$currentAppVersion  •  New: ${info.tagName} ($sizeText)",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                                 if (info.releaseNotes.isNotBlank()) {
                                     Text(
-                                        text = info.releaseNotes.take(600),
-                                        fontSize = 13.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        text = info.releaseNotes,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        lineHeight = 17.sp
                                     )
-                                } else {
-                                    Text("A newer version of MeTube is ready to install.", fontSize = 13.sp)
                                 }
                                 if (downloadingUpdate) {
+                                    Spacer(modifier = Modifier.height(4.dp))
                                     LinearProgressIndicator(
                                         progress = { (downloadPct / 100f).coerceIn(0f, 1f) },
                                         modifier = Modifier.fillMaxWidth(),
-                                        color = YtPrimaryRed
+                                        color = YtPrimaryRed,
+                                        trackColor = MaterialTheme.colorScheme.surfaceVariant
                                     )
-                                    Text("Downloading… $downloadPct%", fontSize = 12.sp)
+                                    Text(
+                                        text = if (downloadPct < 100) "Downloading & verifying… $downloadPct%" else "Verified! Opening installer…",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                                 updateErr?.let { err ->
                                     Text(err, color = YtPrimaryRed, fontSize = 12.sp)
@@ -412,16 +433,26 @@ fun SettingsScreen(
                                             when (val install = AppUpdater.launchInstall(context, apkFile)) {
                                                 is AppUpdater.InstallResult.Launched -> availableUpdate = null
                                                 is AppUpdater.InstallResult.PermissionSettingsOpened -> {
-                                                    updateErr = "Allow 'Install unknown apps' for MeTube, then tap Install again."
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Allow installs from this app, then tap Update Now again.",
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
                                                 }
                                                 is AppUpdater.InstallResult.Error -> updateErr = install.message
                                             }
                                         }.onFailure { err ->
-                                            updateErr = err.message ?: "Update download failed"
+                                            updateErr = err.message ?: "Update failed"
                                         }
                                     }
                                 }
-                            ) { Text(if (downloadingUpdate) "Downloading…" else "Install", color = YtPrimaryRed) }
+                            ) {
+                                Text(
+                                    text = if (downloadingUpdate) "Downloading…" else "Update Now",
+                                    color = YtPrimaryRed,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         },
                         dismissButton = {
                             if (!downloadingUpdate) {
