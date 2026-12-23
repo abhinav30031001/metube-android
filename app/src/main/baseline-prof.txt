@@ -1,0 +1,8 @@
+HSPLcom/metube/player/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/metube/player/MeTubeApplication;->onCreate()V
+HSPLcom/metube/player/data/local/ExtractorPrefs;->init(Landroid/content/Context;)V
+HSPLcom/metube/player/data/local/LibraryStore;->init(Landroid/content/Context;)V
+HSPLcom/metube/player/data/network/RecommendationRanker;->rankForYou(Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/List;Ljava/util/List;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;)Ljava/util/List;
+HSPLcom/metube/player/player/VideoPlayerManager;->getOrCreatePlayer(Landroid/content/Context;)Landroidx/media3/exoplayer/ExoPlayer;
+HSPLcom/metube/player/ui/screens/HomeScreenKt;->HomeScreen(**)V
+HSPLcom/metube/player/ui/components/VideoCardKt;->VideoCard(**)V

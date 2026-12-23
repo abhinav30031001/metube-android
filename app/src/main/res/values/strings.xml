@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">MeTube</string>
+    <string name="search_hint">Search MeTube</string>
+    <string name="offline_downloads">Downloads (Offline)</string>
+    <string name="playback_channel_name">Video playback</string>
+    <string name="playback_channel_description">Playback controls and lock-screen media session</string>
+</resources>
