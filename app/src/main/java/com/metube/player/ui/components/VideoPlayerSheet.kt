@@ -800,7 +800,7 @@ fun VideoPlayerOverlay(
         if (kotlin.math.abs(expandAnim.value - target) > 0.005f) {
             expandAnim.animateTo(
                 targetValue = target,
-                animationSpec = spring(dampingRatio = 0.88f, stiffness = 380f)
+                animationSpec = spring(dampingRatio = 0.92f, stiffness = 175f)
             )
         } else {
             expandAnim.snapTo(target)
@@ -1093,7 +1093,7 @@ fun VideoPlayerOverlay(
                             },
                             onDragEnd = {
                                 val velY = velTracker.calculateVelocity().y
-                                if (totalDragY > 120f || (totalDragY > 36f && velY > 750f)) {
+                                if (totalDragY > morphTravelPx * 0.16f || (totalDragY > 64f && velY > 900f)) {
                                     minimizeAnimated(velY)
                                 } else {
                                     if (totalDragY < -140f || (totalDragY < -40f && velY < -850f)) {
@@ -1104,7 +1104,7 @@ fun VideoPlayerOverlay(
                                     sheetScope.launch {
                                         expandOffsetAnim.snapTo(startY)
                                         isDraggingSheet = false
-                                        expandOffsetAnim.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 380f))
+                                        expandOffsetAnim.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 200f))
                                     }
                                 }
                             },
@@ -1114,7 +1114,7 @@ fun VideoPlayerOverlay(
                                 sheetScope.launch {
                                     expandOffsetAnim.snapTo(startY)
                                     isDraggingSheet = false
-                                    expandOffsetAnim.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 380f))
+                                    expandOffsetAnim.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 200f))
                                 }
                             }
                         )
