@@ -75,8 +75,15 @@ fun ChannelAvatarBadge(
             fontWeight = FontWeight.Bold
         )
         if (avatarUrl.isNotBlank()) {
+            val avatarCtx = androidx.compose.ui.platform.LocalContext.current
+            val avatarReq = androidx.compose.runtime.remember(avatarUrl) {
+                coil.request.ImageRequest.Builder(avatarCtx)
+                    .data(avatarUrl)
+                    .size(160, 160)
+                    .build()
+            }
             AsyncImage(
-                model = avatarUrl,
+                model = avatarReq,
                 contentDescription = channelName,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -159,8 +166,16 @@ fun VideoCard(
                     }
                 )
             }
+            val feedThumbCtx = androidx.compose.ui.platform.LocalContext.current
+            val feedThumbReq = androidx.compose.runtime.remember(thumbUrl) {
+                coil.request.ImageRequest.Builder(feedThumbCtx)
+                    .data(thumbUrl)
+                    .size(720, 405)
+                    .allowRgb565(true)
+                    .build()
+            }
             AsyncImage(
-                model = thumbUrl,
+                model = feedThumbReq,
                 contentDescription = video.title,
                 contentScale = ContentScale.Crop,
                 filterQuality = FilterQuality.High,
@@ -311,8 +326,16 @@ fun CompactVideoCard(
                 .clip(RoundedCornerShape(8.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
+            val compactThumbCtx = androidx.compose.ui.platform.LocalContext.current
+            val compactThumbReq = androidx.compose.runtime.remember(video.thumbnailUrl) {
+                coil.request.ImageRequest.Builder(compactThumbCtx)
+                    .data(video.thumbnailUrl)
+                    .size(504, 282)
+                    .allowRgb565(true)
+                    .build()
+            }
             AsyncImage(
-                model = video.thumbnailUrl,
+                model = compactThumbReq,
                 contentDescription = video.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -411,8 +434,16 @@ fun ShortShelfCard(
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .clickable(onClick = onClick)
     ) {
+        val shortThumbCtx = androidx.compose.ui.platform.LocalContext.current
+        val shortThumbReq = androidx.compose.runtime.remember(video.thumbnailUrl) {
+            coil.request.ImageRequest.Builder(shortThumbCtx)
+                .data(video.thumbnailUrl)
+                .size(420, 738)
+                .allowRgb565(true)
+                .build()
+        }
         AsyncImage(
-            model = video.thumbnailUrl,
+            model = shortThumbReq,
             contentDescription = video.title,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()

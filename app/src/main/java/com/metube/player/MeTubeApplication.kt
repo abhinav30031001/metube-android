@@ -94,7 +94,7 @@ class MeTubeApplication : Application(), ImageLoaderFactory {
             }
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.20)
+                    .maxSizePercent(0.10)
                     .build()
             }
             .diskCache {

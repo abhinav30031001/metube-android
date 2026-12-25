@@ -595,7 +595,7 @@ fun VideoPlayerOverlay(
                 if (!audioOnlyMode) {
                     AndroidView(
                         factory = { ctx ->
-                            (LayoutInflater.from(ctx).inflate(R.layout.video_player_view, null) as PlayerView).apply {
+                            (LayoutInflater.from(ctx).inflate(R.layout.video_player_view_texture, null) as PlayerView).apply {
                                 useController = false
                                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                 layoutParams = ViewGroup.LayoutParams(
