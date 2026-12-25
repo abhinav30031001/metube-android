@@ -797,10 +797,19 @@ fun VideoPlayerOverlay(
         miniDismissY = 0f
         expandOffsetAnim.snapTo(0f)
         val target = if (isExpanded) 1f else 0f
-        if (kotlin.math.abs(expandAnim.value - target) > 0.005f) {
+        val dist = kotlin.math.abs(expandAnim.value - target)
+        if (dist > 0.005f) {
+            val animSpec: androidx.compose.animation.core.AnimationSpec<Float> = if (isExpanded) {
+                spring<Float>(dampingRatio = 0.92f, stiffness = 175f)
+            } else {
+                tween<Float>(
+                    durationMillis = (460f * dist.coerceIn(0f, 1f)).toInt().coerceIn(220, 460),
+                    easing = FastOutSlowInEasing
+                )
+            }
             expandAnim.animateTo(
                 targetValue = target,
-                animationSpec = spring(dampingRatio = 0.92f, stiffness = 175f)
+                animationSpec = animSpec
             )
         } else {
             expandAnim.snapTo(target)
@@ -1048,14 +1057,16 @@ fun VideoPlayerOverlay(
                                         projY < minMiniOffsetY / 2f -> minMiniOffsetY
                                         else -> 0f
                                     }
-                                    val cornerSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 300f)
+                                    val cornerSpring = spring<Float>(dampingRatio = 0.88f, stiffness = 135f)
+                                    val flingVx = (vx * 0.55f).coerceIn(-1400f, 1400f)
+                                    val flingVy = (vy * 0.55f).coerceIn(-1400f, 1400f)
                                     miniDismissY = 0f
                                     sheetScope.launch {
                                         miniAnimOffsetX.snapTo(startX)
                                         miniAnimOffsetY.snapTo(startY)
                                         isDraggingMini = false
-                                        launch { miniAnimOffsetX.animateTo(targetX, cornerSpring, initialVelocity = vx) }
-                                        launch { miniAnimOffsetY.animateTo(targetY, cornerSpring, initialVelocity = vy) }
+                                        launch { miniAnimOffsetX.animateTo(targetX, cornerSpring, initialVelocity = flingVx) }
+                                        launch { miniAnimOffsetY.animateTo(targetY, cornerSpring, initialVelocity = flingVy) }
                                     }
                                 }
                             },
@@ -1063,7 +1074,7 @@ fun VideoPlayerOverlay(
                                 val startX = miniDragOffsetX
                                 val startY = miniDragOffsetY
                                 miniDismissY = 0f
-                                val cornerSpring = spring<Float>(dampingRatio = 0.78f, stiffness = 320f)
+                                val cornerSpring = spring<Float>(dampingRatio = 0.88f, stiffness = 150f)
                                 sheetScope.launch {
                                     miniAnimOffsetX.snapTo(startX)
                                     miniAnimOffsetY.snapTo(startY)
@@ -1093,7 +1104,7 @@ fun VideoPlayerOverlay(
                             },
                             onDragEnd = {
                                 val velY = velTracker.calculateVelocity().y
-                                if (totalDragY > morphTravelPx * 0.16f || (totalDragY > 64f && velY > 900f)) {
+                                if (totalDragY > morphTravelPx * 0.16f || (totalDragY > morphTravelPx * 0.08f && velY > 1400f)) {
                                     minimizeAnimated(velY)
                                 } else {
                                     if (totalDragY < -140f || (totalDragY < -40f && velY < -850f)) {
