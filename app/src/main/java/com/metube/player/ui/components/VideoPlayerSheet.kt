@@ -2,6 +2,8 @@
 
 package com.metube.player.ui.components
 
+import kotlin.math.roundToInt
+import androidx.compose.ui.unit.IntOffset
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -432,8 +434,8 @@ fun VideoPlayerOverlay(
         }
     }
 
-    // In PiP mode, render ONLY the pure Video surface filling the window
-    if (isInPipMode) {
+    // Legacy PiP branch disabled: the single persistent SurfaceView below handles PiP directly.
+    if (false && isInPipMode) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
             val pipPvRef = remember { mutableStateOf<PlayerView?>(null) }
             DisposableEffect(Unit) {
@@ -490,7 +492,8 @@ fun VideoPlayerOverlay(
         return
     }
 
-    if (forceMini) {
+    // Legacy mini-player branch disabled: the single persistent SurfaceView below morphs directly.
+    if (false && forceMini) {
         // Floating In-App Picture-in-Picture (PiP) Window: official YT size, bouncy corner snap on throw, tap to expand
         val cfg = LocalConfiguration.current
         val density = LocalDensity.current
@@ -767,20 +770,35 @@ fun VideoPlayerOverlay(
         return
     }
 
-    // Full Player (Portrait or Landscape Fullscreen) with velocity-tracked draggable sheet
+    // Single persistent SurfaceView morphing smoothly between mini-player (0f) and expanded (1f).
+    // Details/comments sit in a sibling layer and fade independently (never shrink into a screenshot).
     var expandDragY by remember(video.id) { mutableFloatStateOf(0f) }
     var isDraggingSheet by remember(video.id) { mutableStateOf(false) }
+    var isDraggingMini by remember(video.id) { mutableStateOf(false) }
+    var miniDragProgress by remember(video.id) { mutableFloatStateOf(0f) }
+    var miniDismissY by remember(video.id) { mutableFloatStateOf(0f) }
     val sheetScope = rememberCoroutineScope()
+    val expandAnim = remember { Animatable(if (isExpanded) 1f else 0f) }
     val expandOffsetAnim = remember(video.id) { Animatable(0f) }
     // Live drag-to-exit state for fullscreen center vertical swipe
     var fullscreenDragY by remember(video.id) { mutableFloatStateOf(0f) }
     var isDraggingFullscreen by remember(video.id) { mutableStateOf(false) }
     val fullscreenOffsetAnim = remember(video.id) { Animatable(0f) }
+
     LaunchedEffect(isExpanded) {
-        if (isExpanded) {
-            isDraggingSheet = false
-            expandDragY = 0f
-            expandOffsetAnim.snapTo(0f)
+        isDraggingSheet = false
+        isDraggingMini = false
+        expandDragY = 0f
+        miniDismissY = 0f
+        expandOffsetAnim.snapTo(0f)
+        val target = if (isExpanded) 1f else 0f
+        if (kotlin.math.abs(expandAnim.value - target) > 0.005f) {
+            expandAnim.animateTo(
+                targetValue = target,
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 380f)
+            )
+        } else {
+            expandAnim.snapTo(target)
         }
     }
     LaunchedEffect(isFullscreen) {
@@ -788,67 +806,108 @@ fun VideoPlayerOverlay(
         fullscreenDragY = 0f
         fullscreenOffsetAnim.snapTo(0f)
     }
-    val dragOffset = if (isDraggingSheet) expandDragY else expandOffsetAnim.value
+
+    val density = LocalDensity.current
+    val sheetScreenHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
+    val morphTravelPx = (sheetScreenHeightPx * 0.58f).coerceAtLeast(320f)
     val fsDragOffset = if (isDraggingFullscreen) fullscreenDragY else fullscreenOffsetAnim.value
-    val sheetScreenHeightPx = with(LocalDensity.current) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
-    val dockTargetPx = (sheetScreenHeightPx * 0.68f).coerceAtLeast(360f)
-    // Morph the sheet continuously into the bottom-right mini-player dock, then hand over
-    // with zero exit delay so the mini-player matches scale and corner position.
-    val minimizeAnimated: (Float) -> Unit = { velY ->
-        val startOffset = if (isDraggingSheet) expandDragY else expandOffsetAnim.value
+
+    val expandProgress = when {
+        isInPipMode || isFullscreen -> 1f
+        isDraggingMini -> miniDragProgress.coerceIn(0f, 1f)
+        isDraggingSheet -> (1f - (expandDragY / morphTravelPx)).coerceIn(0f, 1f)
+        else -> (expandAnim.value - (expandOffsetAnim.value / morphTravelPx)).coerceIn(0f, 1f)
+    }
+    val isMiniSettled = !isInPipMode && !isFullscreen && !isExpanded && expandProgress <= 0.05f
+    val showMiniControls = !isInPipMode && !isFullscreen && expandProgress <= 0.32f
+    val showFullChrome = !isInPipMode && expandProgress > 0.55f
+
+    val minimizeAnimated: (Float) -> Unit = { _ ->
         sheetScope.launch {
-            VideoPlayerManager.skipPlayerExitAnim = true
-            expandOffsetAnim.snapTo(startOffset)
+            val curP = expandProgress.coerceIn(0f, 1f)
+            expandAnim.snapTo(curP)
+            expandOffsetAnim.snapTo(0f)
             isDraggingSheet = false
+            isDraggingMini = false
             expandDragY = 0f
-            val remaining = (dockTargetPx - startOffset).coerceAtLeast(1f)
-            val dur = (remaining / velY.coerceAtLeast(2400f) * 1000f).toInt().coerceIn(130, 240)
-            expandOffsetAnim.animateTo(dockTargetPx, tween(dur, easing = FastOutSlowInEasing))
             VideoPlayerManager.setPlayerExpanded(false)
         }
     }
-    val collapseProgress = if (!isFullscreen && dragOffset > 0f) (dragOffset / dockTargetPx).coerceIn(0f, 1f) else 0f
-    val sheetCornerDp = if (!isFullscreen && collapseProgress > 0f) (collapseProgress * 18f).coerceIn(0f, 18f).dp else 0.dp
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                if (!isFullscreen && dragOffset > 0f) {
-                    val p = (dragOffset / dockTargetPx).coerceIn(0f, 1f)
-                    // Physically morph toward the bottom-right mini-player dock without alpha washout
-                    translationY = p * size.height * 0.06f
-                    val s = 1f - 0.56f * p
-                    scaleX = s
-                    scaleY = s
-                    transformOrigin = TransformOrigin(0.86f, 0.90f)
-                } else if (isFullscreen && fsDragOffset > 0f) {
-                    val p = (fsDragOffset / (size.height * 0.65f)).coerceIn(0f, 1f)
-                    translationY = fsDragOffset * 0.55f
-                    val s = 1f - 0.16f * p
-                    scaleX = s
-                    scaleY = s
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                }
-            }
-            .clip(RoundedCornerShape(topStart = sheetCornerDp, topEnd = sheetCornerDp))
-            .background(MaterialTheme.colorScheme.background)
-            .let { if (!isFullscreen) it.statusBarsPadding().navigationBarsPadding() else it }
-    ) {
-        // Video Surface + Overlay Controls
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val fullWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val fullHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val statusTopPx = if (isFullscreen || isInPipMode) 0f else WindowInsets.statusBars.getTop(density).toFloat()
+        val navBottomPx = if (isFullscreen || isInPipMode) 0f else WindowInsets.navigationBars.getBottom(density).toFloat()
+        val expandedVideoH = fullWidthPx * 9f / 16f
+        val miniW = with(density) { 176.dp.toPx() }
+        val miniH = with(density) { 99.dp.toPx() }
+        val miniPadEnd = with(density) { 12.dp.toPx() }
+        val miniPadBottom = with(density) { 64.dp.toPx() } + navBottomPx
+        val miniX = (fullWidthPx - miniW - miniPadEnd).coerceAtLeast(0f)
+        val miniY = (fullHeightPx - miniH - miniPadBottom).coerceAtLeast(0f)
+
+        val videoBoxW = if (isInPipMode || isFullscreen) fullWidthPx else miniW + (fullWidthPx - miniW) * expandProgress
+        val videoBoxH = if (isInPipMode || isFullscreen) fullHeightPx else miniH + (expandedVideoH - miniH) * expandProgress
+        val videoBoxX = if (isInPipMode || isFullscreen) 0f else miniX * (1f - expandProgress)
+        val videoBoxY = if (isInPipMode || isFullscreen) 0f else miniY + (statusTopPx - miniY) * expandProgress + (if (isMiniSettled || isDraggingMini) miniDismissY else 0f)
+        val videoCornerDp = if (isInPipMode || isFullscreen) 0.dp else (12f * (1f - expandProgress)).dp
+
+        // Full-screen solid backdrop behind status bar & details (fades smoothly so Home feed shows behind)
+        if (!isInPipMode && (isFullscreen || expandProgress > 0.02f)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = if (isFullscreen) 1f else expandProgress.coerceIn(0f, 1f) }
+                    .background(if (isFullscreen) Color.Black else MaterialTheme.colorScheme.background)
+                    .let { m ->
+                        if (!isFullscreen && expandProgress > 0.1f) {
+                            m.clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null,
+                                onClick = {}
+                            )
+                        } else m
+                    }
+            )
+        }
+
+        // Single Video Surface + Controls (morphs smoothly between mini, expanded, fullscreen, PiP)
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .let { if (isFullscreen) it.fillMaxSize() else it.aspectRatio(16f / 9f) }
+                .offset { IntOffset(videoBoxX.roundToInt(), videoBoxY.roundToInt()) }
+                .size(
+                    width = with(density) { videoBoxW.toDp() },
+                    height = with(density) { videoBoxH.toDp() }
+                )
+                .graphicsLayer {
+                    if (isFullscreen && fsDragOffset > 0f) {
+                        val p = (fsDragOffset / (fullHeightPx * 0.65f)).coerceIn(0f, 1f)
+                        translationY = fsDragOffset * 0.55f
+                        val s = 1f - 0.16f * p
+                        scaleX = s
+                        scaleY = s
+                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                    }
+                }
+                .clip(RoundedCornerShape(videoCornerDp))
                 .onGloballyPositioned { coords ->
-                    val b = coords.boundsInWindow()
-                    VideoPlayerManager.pipVideoBoundsRect = android.graphics.Rect(
-                        b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt()
-                    )
+                    if (!isInPipMode && isExpanded && !isDraggingSheet && !isDraggingMini) {
+                        val b = coords.boundsInWindow()
+                        VideoPlayerManager.pipVideoBoundsRect = android.graphics.Rect(
+                            b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt()
+                        )
+                    }
                 }
                 .background(Color.Black)
-                .pointerInput(video.id, isScreenLocked) {
+                .pointerInput(video.id, isScreenLocked, showMiniControls, isInPipMode) {
+                    if (isInPipMode) return@pointerInput
                     detectTapGestures(
                         onTap = { offset ->
+                            if (showMiniControls) {
+                                VideoPlayerManager.setPlayerExpanded(true)
+                                return@detectTapGestures
+                            }
                             if (isScreenLocked) {
                                 showUnlockPill = !showUnlockPill
                                 return@detectTapGestures
@@ -914,9 +973,66 @@ fun VideoPlayerOverlay(
                         }
                     )
                 }
-                .pointerInput(isFullscreen, isScreenLocked, video.id) {
-                    if (isScreenLocked) return@pointerInput
-                    if (!isFullscreen) {
+                .pointerInput(isFullscreen, isScreenLocked, video.id, isExpanded, isInPipMode) {
+                    if (isScreenLocked || isInPipMode) return@pointerInput
+                    if (!isFullscreen && !isExpanded) {
+                        var miniTotalY = 0f
+                        val miniVel = VelocityTracker()
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                miniTotalY = 0f
+                                miniDismissY = 0f
+                                miniDragProgress = expandAnim.value
+                                isDraggingMini = true
+                                miniVel.resetTracking()
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                miniTotalY += dragAmount
+                                miniVel.addPosition(change.uptimeMillis, change.position)
+                                if (miniTotalY < 0f) {
+                                    miniDismissY = 0f
+                                    miniDragProgress = (-miniTotalY / morphTravelPx).coerceIn(0f, 1f)
+                                } else {
+                                    miniDragProgress = 0f
+                                    miniDismissY = miniTotalY.coerceAtMost(240f)
+                                }
+                            },
+                            onDragEnd = {
+                                val vy = miniVel.calculateVelocity().y
+                                if (miniDragProgress > 0.22f || (miniTotalY < -40f && vy < -750f)) {
+                                    val startP = miniDragProgress
+                                    sheetScope.launch {
+                                        expandAnim.snapTo(startP)
+                                        isDraggingMini = false
+                                        miniDismissY = 0f
+                                        VideoPlayerManager.setPlayerExpanded(true)
+                                    }
+                                } else if (miniDismissY > 65f || (miniTotalY > 25f && vy > 900f)) {
+                                    isDraggingMini = false
+                                    miniDismissY = 0f
+                                    VideoPlayerManager.stopPlayback()
+                                } else {
+                                    val startP = miniDragProgress
+                                    miniDismissY = 0f
+                                    sheetScope.launch {
+                                        expandAnim.snapTo(startP)
+                                        isDraggingMini = false
+                                        expandAnim.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 380f))
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                val startP = miniDragProgress
+                                miniDismissY = 0f
+                                sheetScope.launch {
+                                    expandAnim.snapTo(startP)
+                                    isDraggingMini = false
+                                    expandAnim.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 380f))
+                                }
+                            }
+                        )
+                    } else if (!isFullscreen) {
                         var totalDragY = 0f
                         val velTracker = VelocityTracker()
                         detectVerticalDragGestures(
@@ -932,15 +1048,11 @@ fun VideoPlayerOverlay(
                                 change.consume()
                                 totalDragY += dragAmount
                                 velTracker.addPosition(change.uptimeMillis, change.position)
-                                if (totalDragY > 0f) {
-                                    expandDragY = totalDragY
-                                } else {
-                                    expandDragY = 0f
-                                }
+                                expandDragY = if (totalDragY > 0f) totalDragY else 0f
                             },
                             onDragEnd = {
                                 val velY = velTracker.calculateVelocity().y
-                                if (totalDragY > 140f || (totalDragY > 40f && velY > 850f)) {
+                                if (totalDragY > 120f || (totalDragY > 36f && velY > 750f)) {
                                     minimizeAnimated(velY)
                                 } else {
                                     if (totalDragY < -140f || (totalDragY < -40f && velY < -850f)) {
@@ -948,28 +1060,20 @@ fun VideoPlayerOverlay(
                                     }
                                     val startY = expandDragY
                                     expandDragY = 0f
-                                    if (USE_DRAGGABLE_PLAYER_SHEET) {
-                                        sheetScope.launch {
-                                            expandOffsetAnim.snapTo(startY)
-                                            isDraggingSheet = false
-                                            expandOffsetAnim.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 380f))
-                                        }
-                                    } else {
+                                    sheetScope.launch {
+                                        expandOffsetAnim.snapTo(startY)
                                         isDraggingSheet = false
+                                        expandOffsetAnim.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 380f))
                                     }
                                 }
                             },
                             onDragCancel = {
                                 val startY = expandDragY
                                 expandDragY = 0f
-                                if (USE_DRAGGABLE_PLAYER_SHEET) {
-                                    sheetScope.launch {
-                                        expandOffsetAnim.snapTo(startY)
-                                        isDraggingSheet = false
-                                        expandOffsetAnim.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 380f))
-                                    }
-                                } else {
+                                sheetScope.launch {
+                                    expandOffsetAnim.snapTo(startY)
                                     isDraggingSheet = false
+                                    expandOffsetAnim.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 380f))
                                 }
                             }
                         )
@@ -1093,7 +1197,7 @@ fun VideoPlayerOverlay(
                 },
                 update = { view ->
                     view.keepScreenOn = isPlaying
-                    val targetResize = if (fillScreen) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    val targetResize = if (fillScreen || showMiniControls) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                     if (view.resizeMode != targetResize) view.resizeMode = targetResize
                     val p = VideoPlayerManager.getOrCreatePlayer(context)
                     if (view.player !== p) view.player = p
@@ -1494,7 +1598,7 @@ fun VideoPlayerOverlay(
                 }
             } else {
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = showControls && !isScreenLocked && !isPipTransitioning && collapseProgress < 0.25f,
+                    visible = showControls && showFullChrome && !isScreenLocked && !isPipTransitioning,
                     enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
                     exit = fadeOut(tween(160, easing = FastOutSlowInEasing)),
                     modifier = Modifier.fillMaxSize()
@@ -1661,9 +1765,63 @@ fun VideoPlayerOverlay(
                 }
                 }
             }
+
+            // Compact mini-player overlay rendered inside the SAME SurfaceView Box when docked
+            if (showMiniControls) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.14f))
+                ) {
+                    IconButton(
+                        onClick = { VideoPlayerManager.stopPlayback() },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(2.dp)
+                            .size(28.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Close mini player",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { VideoPlayerManager.togglePlayPause() },
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                        MiniPlayerProgressBar(duration = duration)
+                    }
+                }
+            }
         }
 
-        if (!isFullscreen && showCommentsPanel) {
+        // Details / Comments / Up Next sibling layer: fades independently BELOW the video box
+        // (zero miniature screenshot scaling!). Not composed when minimized.
+        if (!isInPipMode && !isFullscreen && expandProgress > 0.02f) Box(
+            modifier = Modifier
+                .offset { IntOffset(0, (statusTopPx + expandedVideoH).roundToInt()) }
+                .size(
+                    width = with(density) { fullWidthPx.toDp() },
+                    height = with(density) { (fullHeightPx - statusTopPx - expandedVideoH - navBottomPx).coerceAtLeast(0f).toDp() }
+                )
+                .graphicsLayer {
+                    alpha = ((expandProgress - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                    translationY = (1f - expandProgress) * 160f
+                }
+        ) {
+        if (showCommentsPanel) {
             CommentsSheet(
                 videoId = video.id,
                 commentsToken = videoDetails.commentsToken ?: commentsNextToken,
@@ -2163,6 +2321,7 @@ fun VideoPlayerOverlay(
             } else {
                 commentsAndUpNextColumn(Modifier.fillMaxSize())
             }
+        }
         }
     }
 

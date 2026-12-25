@@ -185,6 +185,9 @@ class MainActivity : ComponentActivity() {
             VideoPlayerManager.videoAspect.collect { syncPipParams() }
         }
         lifecycleScope.launch {
+            VideoPlayerManager.isFullscreen.collect { syncPipParams() }
+        }
+        lifecycleScope.launch {
             ExtractorPrefs.screenPrivacyFlow.collect { secure ->
                 if (secure) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -583,66 +586,14 @@ fun MeTubeApp(isInPipMode: Boolean) {
             )
         }
 
-        var showMiniSurface by remember { mutableStateOf(!isExpanded) }
-        var miniInstantEnter by remember { mutableStateOf(false) }
-        LaunchedEffect(isExpanded) {
-            if (isExpanded) {
-                showMiniSurface = false
-                miniInstantEnter = false
-            } else {
-                val instant = VideoPlayerManager.skipPlayerExitAnim
-                miniInstantEnter = instant
-                if (!instant) kotlinx.coroutines.delay(120L)
-                showMiniSurface = true
-                VideoPlayerManager.skipPlayerExitAnim = false
-            }
-        }
-        if (!isInPipMode) AnimatedVisibility(
-            visible = currentVideo != null && !isExpanded && showMiniSurface,
-            enter = if (miniInstantEnter) {
-                fadeIn(tween(90, easing = FastOutSlowInEasing))
-            } else {
-                fadeIn(tween(140, easing = FastOutSlowInEasing)) +
-                    scaleIn(
-                        initialScale = 0.92f,
-                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f)
-                    )
-            },
-            exit = fadeOut(tween(100)),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 12.dp, bottom = 64.dp)
-        ) {
-            VideoPlayerOverlay(isInPipMode = false, forceMini = true, onNavigateToChannel = openChannel)
-        }
-
-        if (!isInPipMode) AnimatedVisibility(
-            visible = currentVideo != null && isExpanded,
-            enter = scaleIn(
-                initialScale = 0.42f,
-                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.86f, 0.90f),
-                animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f)
-            ) + fadeIn(animationSpec = tween(150, easing = FastOutSlowInEasing)),
-            exit = if (VideoPlayerManager.skipPlayerExitAnim) {
-                ExitTransition.None
-            } else {
-                scaleOut(
-                    targetScale = 0.42f,
-                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.86f, 0.90f),
-                    animationSpec = tween(220, easing = FastOutSlowInEasing)
-                ) + fadeOut(animationSpec = tween(180, easing = FastOutSlowInEasing))
-            }
-        ) {
-            VideoPlayerOverlay(isInPipMode = false, forceMini = false, onNavigateToChannel = openChannel, onOpenStudioWithVideo = openStudioWithVideo)
-        }
-
-        // System PiP window: drawn on top of the (still composed) app so entering/leaving PiP
-        // does not tear down and rebuild the whole navigation tree.
-        if (isInPipMode) {
-            Box(modifier = Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)) {
-                VideoPlayerOverlay(isInPipMode = true)
-            }
+        // Single persistent PlayerView host: mini, expanded, fullscreen, and PiP all share
+        // the exact same SurfaceView with zero unmount, zero player rebind, and zero cut.
+        if (currentVideo != null) {
+            VideoPlayerOverlay(
+                isInPipMode = isInPipMode,
+                onNavigateToChannel = openChannel,
+                onOpenStudioWithVideo = openStudioWithVideo
+            )
         }
         if (!isInPipMode) {
             pendingUpdate?.let { info ->
