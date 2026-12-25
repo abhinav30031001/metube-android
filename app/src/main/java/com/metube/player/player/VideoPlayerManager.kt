@@ -228,6 +228,16 @@ object VideoPlayerManager {
     }
     private var mediaCache: SimpleCache? = null
     @Volatile var pipVideoBoundsRect: Rect? = null
+    private val _pipVideoBounds = MutableStateFlow<Rect?>(null)
+    val pipVideoBounds = _pipVideoBounds.asStateFlow()
+
+    fun updatePipVideoBounds(rect: Rect) {
+        val prev = pipVideoBoundsRect
+        if (prev != null && prev == rect) return
+        val copy = Rect(rect)
+        pipVideoBoundsRect = copy
+        _pipVideoBounds.value = copy
+    }
     private var appContext: Context? = null
     // Safety net: any unexpected exception in a background fetch (malformed JSON, etc.) is logged
     // instead of killing the whole app through the default uncaught-exception handler.

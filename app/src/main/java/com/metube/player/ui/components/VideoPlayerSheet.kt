@@ -777,6 +777,11 @@ fun VideoPlayerOverlay(
     var isDraggingMini by remember(video.id) { mutableStateOf(false) }
     var miniDragProgress by remember(video.id) { mutableFloatStateOf(0f) }
     var miniDismissY by remember(video.id) { mutableFloatStateOf(0f) }
+    // Free 2D corner-snapping offsets for the docked mini-player (0,0 = bottom-right)
+    var miniDragOffsetX by remember { mutableFloatStateOf(0f) }
+    var miniDragOffsetY by remember { mutableFloatStateOf(0f) }
+    val miniAnimOffsetX = remember { Animatable(0f) }
+    val miniAnimOffsetY = remember { Animatable(0f) }
     val sheetScope = rememberCoroutineScope()
     val expandAnim = remember { Animatable(if (isExpanded) 1f else 0f) }
     val expandOffsetAnim = remember(video.id) { Animatable(0f) }
@@ -840,12 +845,18 @@ fun VideoPlayerOverlay(
         val statusTopPx = if (isFullscreen || isInPipMode) 0f else WindowInsets.statusBars.getTop(density).toFloat()
         val navBottomPx = if (isFullscreen || isInPipMode) 0f else WindowInsets.navigationBars.getBottom(density).toFloat()
         val expandedVideoH = fullWidthPx * 9f / 16f
-        val miniW = with(density) { 176.dp.toPx() }
-        val miniH = with(density) { 99.dp.toPx() }
+        val miniW = minOf(with(density) { 228.dp.toPx() }, fullWidthPx * 0.58f)
+        val miniH = miniW * 9f / 16f
         val miniPadEnd = with(density) { 12.dp.toPx() }
         val miniPadBottom = with(density) { 64.dp.toPx() } + navBottomPx
-        val miniX = (fullWidthPx - miniW - miniPadEnd).coerceAtLeast(0f)
-        val miniY = (fullHeightPx - miniH - miniPadBottom).coerceAtLeast(0f)
+        val miniBaseX = (fullWidthPx - miniW - miniPadEnd).coerceAtLeast(0f)
+        val miniBaseY = (fullHeightPx - miniH - miniPadBottom).coerceAtLeast(0f)
+        val minMiniOffsetX = -(fullWidthPx - miniW - miniPadEnd * 2f).coerceAtLeast(0f)
+        val minMiniOffsetY = -(fullHeightPx - miniH - miniPadBottom - statusTopPx - with(density) { 12.dp.toPx() }).coerceAtLeast(0f)
+        val curMiniOffX = (if (isDraggingMini) miniDragOffsetX else miniAnimOffsetX.value).coerceIn(minMiniOffsetX, 0f)
+        val curMiniOffY = (if (isDraggingMini) miniDragOffsetY else miniAnimOffsetY.value).coerceIn(minMiniOffsetY, 40f)
+        val miniX = miniBaseX + curMiniOffX
+        val miniY = miniBaseY + curMiniOffY
 
         val videoBoxW = if (isInPipMode || isFullscreen) fullWidthPx else miniW + (fullWidthPx - miniW) * expandProgress
         val videoBoxH = if (isInPipMode || isFullscreen) fullHeightPx else miniH + (expandedVideoH - miniH) * expandProgress
@@ -892,11 +903,14 @@ fun VideoPlayerOverlay(
                 }
                 .clip(RoundedCornerShape(videoCornerDp))
                 .onGloballyPositioned { coords ->
-                    if (!isInPipMode && isExpanded && !isDraggingSheet && !isDraggingMini) {
+                    if (!isInPipMode && isExpanded && !isDraggingSheet && !isDraggingMini && expandProgress >= 0.99f) {
                         val b = coords.boundsInWindow()
-                        VideoPlayerManager.pipVideoBoundsRect = android.graphics.Rect(
+                        val rect = android.graphics.Rect(
                             b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt()
                         )
+                        if (!rect.isEmpty) {
+                            VideoPlayerManager.updatePipVideoBounds(rect)
+                        }
                     }
                 }
                 .background(Color.Black)
@@ -973,62 +987,89 @@ fun VideoPlayerOverlay(
                         }
                     )
                 }
-                .pointerInput(isFullscreen, isScreenLocked, video.id, isExpanded, isInPipMode) {
+                .pointerInput(isFullscreen, isScreenLocked, video.id, isExpanded, isInPipMode, minMiniOffsetX, minMiniOffsetY) {
                     if (isScreenLocked || isInPipMode) return@pointerInput
                     if (!isFullscreen && !isExpanded) {
-                        var miniTotalY = 0f
                         val miniVel = VelocityTracker()
-                        detectVerticalDragGestures(
+                        var trackX = 0f
+                        var trackY = 0f
+                        detectDragGestures(
                             onDragStart = {
-                                miniTotalY = 0f
+                                miniDragOffsetX = miniAnimOffsetX.value
+                                miniDragOffsetY = miniAnimOffsetY.value
+                                trackX = miniDragOffsetX
+                                trackY = miniDragOffsetY
                                 miniDismissY = 0f
-                                miniDragProgress = expandAnim.value
+                                miniDragProgress = 0f
                                 isDraggingMini = true
                                 miniVel.resetTracking()
+                                sheetScope.launch {
+                                    miniAnimOffsetX.stop()
+                                    miniAnimOffsetY.stop()
+                                }
                             },
-                            onVerticalDrag = { change, dragAmount ->
+                            onDrag = { change, dragAmount ->
                                 change.consume()
-                                miniTotalY += dragAmount
-                                miniVel.addPosition(change.uptimeMillis, change.position)
-                                if (miniTotalY < 0f) {
-                                    miniDismissY = 0f
-                                    miniDragProgress = (-miniTotalY / morphTravelPx).coerceIn(0f, 1f)
+                                trackX += dragAmount.x
+                                trackY += dragAmount.y
+                                miniVel.addPosition(change.uptimeMillis, Offset(trackX, trackY))
+                                miniDragOffsetX = (miniDragOffsetX + dragAmount.x).coerceIn(minMiniOffsetX, 0f)
+                                val nextY = miniDragOffsetY + dragAmount.y
+                                if (nextY > 0f) {
+                                    miniDragOffsetY = 0f
+                                    miniDismissY = nextY.coerceAtMost(220f)
                                 } else {
-                                    miniDragProgress = 0f
-                                    miniDismissY = miniTotalY.coerceAtMost(240f)
+                                    miniDismissY = 0f
+                                    miniDragOffsetY = nextY.coerceIn(minMiniOffsetY, 0f)
                                 }
                             },
                             onDragEnd = {
-                                val vy = miniVel.calculateVelocity().y
-                                if (miniDragProgress > 0.22f || (miniTotalY < -40f && vy < -750f)) {
-                                    val startP = miniDragProgress
-                                    sheetScope.launch {
-                                        expandAnim.snapTo(startP)
-                                        isDraggingMini = false
-                                        miniDismissY = 0f
-                                        VideoPlayerManager.setPlayerExpanded(true)
-                                    }
-                                } else if (miniDismissY > 65f || (miniTotalY > 25f && vy > 900f)) {
+                                val vel = miniVel.calculateVelocity()
+                                val vx = vel.x.coerceIn(-2800f, 2800f)
+                                val vy = vel.y.coerceIn(-2800f, 2800f)
+                                val startX = miniDragOffsetX
+                                val startY = miniDragOffsetY
+                                if (miniDismissY > 68f || (vy > 1100f && miniDismissY > 18f)) {
                                     isDraggingMini = false
                                     miniDismissY = 0f
                                     VideoPlayerManager.stopPlayback()
                                 } else {
-                                    val startP = miniDragProgress
+                                    val projX = startX + vx * 0.16f
+                                    val projY = startY + vy * 0.16f
+                                    val targetX = when {
+                                        vx < -400f -> minMiniOffsetX
+                                        vx > 400f -> 0f
+                                        projX < minMiniOffsetX / 2f -> minMiniOffsetX
+                                        else -> 0f
+                                    }
+                                    val targetY = when {
+                                        vy < -400f -> minMiniOffsetY
+                                        vy > 400f -> 0f
+                                        projY < minMiniOffsetY / 2f -> minMiniOffsetY
+                                        else -> 0f
+                                    }
+                                    val cornerSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 300f)
                                     miniDismissY = 0f
                                     sheetScope.launch {
-                                        expandAnim.snapTo(startP)
+                                        miniAnimOffsetX.snapTo(startX)
+                                        miniAnimOffsetY.snapTo(startY)
                                         isDraggingMini = false
-                                        expandAnim.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 380f))
+                                        launch { miniAnimOffsetX.animateTo(targetX, cornerSpring, initialVelocity = vx) }
+                                        launch { miniAnimOffsetY.animateTo(targetY, cornerSpring, initialVelocity = vy) }
                                     }
                                 }
                             },
                             onDragCancel = {
-                                val startP = miniDragProgress
+                                val startX = miniDragOffsetX
+                                val startY = miniDragOffsetY
                                 miniDismissY = 0f
+                                val cornerSpring = spring<Float>(dampingRatio = 0.78f, stiffness = 320f)
                                 sheetScope.launch {
-                                    expandAnim.snapTo(startP)
+                                    miniAnimOffsetX.snapTo(startX)
+                                    miniAnimOffsetY.snapTo(startY)
                                     isDraggingMini = false
-                                    expandAnim.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 380f))
+                                    launch { miniAnimOffsetX.animateTo(if (startX < minMiniOffsetX / 2f) minMiniOffsetX else 0f, cornerSpring) }
+                                    launch { miniAnimOffsetY.animateTo(if (startY < minMiniOffsetY / 2f) minMiniOffsetY else 0f, cornerSpring) }
                                 }
                             }
                         )

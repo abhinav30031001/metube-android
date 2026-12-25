@@ -188,6 +188,9 @@ class MainActivity : ComponentActivity() {
             VideoPlayerManager.isFullscreen.collect { syncPipParams() }
         }
         lifecycleScope.launch {
+            VideoPlayerManager.pipVideoBounds.collect { syncPipParams() }
+        }
+        lifecycleScope.launch {
             ExtractorPrefs.screenPrivacyFlow.collect { secure ->
                 if (secure) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -312,7 +315,7 @@ class MainActivity : ComponentActivity() {
             val transitioning = runCatching {
                 pipState.javaClass.getMethod("isTransitioningToPip").invoke(pipState) as? Boolean
             }.getOrNull() ?: false
-            VideoPlayerManager.setPipTransitioning(transitioning)
+            if (transitioning) VideoPlayerManager.setPipTransitioning(true)
         }
     }
 
