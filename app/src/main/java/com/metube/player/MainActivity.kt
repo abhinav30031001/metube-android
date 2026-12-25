@@ -304,8 +304,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onPictureInPictureUiStateChanged(pipState: PictureInPictureUiState) {
         super.onPictureInPictureUiStateChanged(pipState)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            VideoPlayerManager.setPipTransitioning(pipState.isTransitioningToPip)
+        // isTransitioningToPip() was added in API 35; invoke safely so compileSdk 34 stays clean.
+        if (Build.VERSION.SDK_INT >= 35) {
+            val transitioning = runCatching {
+                pipState.javaClass.getMethod("isTransitioningToPip").invoke(pipState) as? Boolean
+            }.getOrNull() ?: false
+            VideoPlayerManager.setPipTransitioning(transitioning)
         }
     }
 
