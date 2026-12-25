@@ -1,5 +1,7 @@
 package com.metube.player.ui.screens
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import android.widget.Toast
 
 import android.content.Intent
@@ -571,11 +573,17 @@ fun ShortsScreen(
     moreForShort?.let { targetShort ->
         ModalBottomSheet(
             onDismissRequest = { moreForShort = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.onSurface
         ) {
             val isSavedLater = watchLaterList.any { it.id == targetShort.id }
-            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 20.dp)
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

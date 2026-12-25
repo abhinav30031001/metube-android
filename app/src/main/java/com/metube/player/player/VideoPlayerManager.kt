@@ -287,6 +287,9 @@ object VideoPlayerManager {
     private val _isFullscreen = MutableStateFlow(false)
     val isFullscreen = _isFullscreen.asStateFlow()
 
+    private val _isTransitioningToPip = MutableStateFlow(false)
+    val isTransitioningToPip = _isTransitioningToPip.asStateFlow()
+
     private val _playbackSpeed = MutableStateFlow(1.0f)
     val playbackSpeed = _playbackSpeed.asStateFlow()
 
@@ -1637,6 +1640,10 @@ _liveHudEnabled.value = ExtractorPrefs.isLiveHudEnabled()
 
     fun setFullscreen(fullscreen: Boolean) {
         _isFullscreen.value = fullscreen
+    }
+
+    fun setPipTransitioning(transitioning: Boolean) {
+        _isTransitioningToPip.value = transitioning
     }
 
     fun setBackgroundPlay(enabled: Boolean) {

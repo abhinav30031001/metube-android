@@ -3,6 +3,7 @@ package com.metube.player
 import android.Manifest
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.PictureInPictureUiState
 import android.app.RemoteAction
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -125,8 +126,11 @@ class MainActivity : ComponentActivity() {
         val pipRatio = if (ratio in 0.43f..2.38f) Rational(aw, ah) else Rational(16, 9)
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(pipRatio)
-        VideoPlayerManager.pipVideoBoundsRect?.let { rect ->
-            if (!rect.isEmpty) builder.setSourceRectHint(rect)
+        val isExpandedNow = VideoPlayerManager.isPlayerExpanded.value
+        if (isExpandedNow) {
+            VideoPlayerManager.pipVideoBoundsRect?.let { rect ->
+                if (!rect.isEmpty) builder.setSourceRectHint(rect)
+            }
         }
         val isPlayingNow = VideoPlayerManager.isPlaying.value
         val toggleIntent = PendingIntent.getBroadcast(
@@ -139,10 +143,11 @@ class MainActivity : ComponentActivity() {
         val label = if (isPlayingNow) "Pause" else "Play"
         builder.setActions(listOf(RemoteAction(Icon.createWithResource(this, iconRes), label, label, toggleIntent)))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val shouldAuto = VideoPlayerManager.isPlayerExpanded.value && isPlayingNow
+            val shouldAuto = isExpandedNow && isPlayingNow
             builder.setAutoEnterEnabled(shouldAuto)
-            // Video content must NOT use seamless resize, otherwise the PiP transition stutters.
-            builder.setSeamlessResizeEnabled(false)
+            // For video playback, seamless resize enables smooth pinch-to-resize scaling;
+            // false is only intended for non-video/text crossfade transitions.
+            builder.setSeamlessResizeEnabled(true)
         }
         return builder.build()
     }
@@ -269,6 +274,11 @@ class MainActivity : ComponentActivity() {
         VideoPlayerManager.onAppForegrounded()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!isInPip) VideoPlayerManager.setPipTransitioning(false)
+    }
+
     override fun onStop() {
         super.onStop()
         // Screen locked (including while in PiP) or app backgrounded: keep audio alive if background play is enabled.
@@ -292,9 +302,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPictureInPictureUiStateChanged(pipState: PictureInPictureUiState) {
+        super.onPictureInPictureUiStateChanged(pipState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            VideoPlayerManager.setPipTransitioning(pipState.isTransitioningToPip)
+        }
+    }
+
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPip = isInPictureInPictureMode
+        VideoPlayerManager.setPipTransitioning(false)
     }
 }
 
@@ -562,26 +580,31 @@ fun MeTubeApp(isInPipMode: Boolean) {
         }
 
         var showMiniSurface by remember { mutableStateOf(!isExpanded) }
+        var miniInstantEnter by remember { mutableStateOf(false) }
         LaunchedEffect(isExpanded) {
             if (isExpanded) {
                 showMiniSurface = false
+                miniInstantEnter = false
             } else {
-                // When the sheet was already animated off-screen by the drag/button, show the
-                // mini player immediately so the hand-off feels continuous.
-                if (!VideoPlayerManager.skipPlayerExitAnim) kotlinx.coroutines.delay(120L)
+                val instant = VideoPlayerManager.skipPlayerExitAnim
+                miniInstantEnter = instant
+                if (!instant) kotlinx.coroutines.delay(120L)
                 showMiniSurface = true
                 VideoPlayerManager.skipPlayerExitAnim = false
             }
         }
         if (!isInPipMode) AnimatedVisibility(
             visible = currentVideo != null && !isExpanded && showMiniSurface,
-            enter = fadeIn(tween(160, easing = FastOutSlowInEasing)) +
-                slideInVertically(animationSpec = spring(dampingRatio = 0.8f, stiffness = 380f)) { it / 2 } +
-                scaleIn(
-                    initialScale = 0.9f,
-                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f)
-                ),
-            exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.92f, animationSpec = tween(140)),
+            enter = if (miniInstantEnter) {
+                fadeIn(tween(90, easing = FastOutSlowInEasing))
+            } else {
+                fadeIn(tween(140, easing = FastOutSlowInEasing)) +
+                    scaleIn(
+                        initialScale = 0.92f,
+                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f)
+                    )
+            },
+            exit = fadeOut(tween(100)),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
@@ -592,12 +615,20 @@ fun MeTubeApp(isInPipMode: Boolean) {
 
         if (!isInPipMode) AnimatedVisibility(
             visible = currentVideo != null && isExpanded,
-            enter = slideInVertically(
-                animationSpec = spring(dampingRatio = 0.9f, stiffness = 420f)
-            ) { it / 2 } + fadeIn(animationSpec = tween(180, easing = FastOutSlowInEasing)),
-            exit = if (VideoPlayerManager.skipPlayerExitAnim) ExitTransition.None else slideOutVertically(
-                animationSpec = tween(220, easing = FastOutSlowInEasing)
-            ) { it } + fadeOut(animationSpec = tween(180, easing = FastOutSlowInEasing))
+            enter = scaleIn(
+                initialScale = 0.42f,
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.86f, 0.90f),
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f)
+            ) + fadeIn(animationSpec = tween(150, easing = FastOutSlowInEasing)),
+            exit = if (VideoPlayerManager.skipPlayerExitAnim) {
+                ExitTransition.None
+            } else {
+                scaleOut(
+                    targetScale = 0.42f,
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.86f, 0.90f),
+                    animationSpec = tween(220, easing = FastOutSlowInEasing)
+                ) + fadeOut(animationSpec = tween(180, easing = FastOutSlowInEasing))
+            }
         ) {
             VideoPlayerOverlay(isInPipMode = false, forceMini = false, onNavigateToChannel = openChannel, onOpenStudioWithVideo = openStudioWithVideo)
         }

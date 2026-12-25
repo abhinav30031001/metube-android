@@ -39,6 +39,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -182,13 +184,18 @@ fun VideoPlayerOverlay(
     val likedVideos by LibraryStore.likedVideos.collectAsState()
     val dislikedIds by LibraryStore.dislikedIds.collectAsState()
     val channelNotifPrefs by LibraryStore.channelNotifPrefs.collectAsState()
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val config = LocalConfiguration.current
+    val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isTablet = config.smallestScreenWidthDp >= 600
+    val isPipTransitioning by VideoPlayerManager.isTransitioningToPip.collectAsState()
     var settledNonFullscreen by remember { mutableStateOf(!isFullscreen) }
-    LaunchedEffect(isFullscreen) {
+    LaunchedEffect(isFullscreen, isLandscape, isTablet) {
         if (isFullscreen) {
             settledNonFullscreen = false
+        } else if (!isLandscape || isTablet) {
+            settledNonFullscreen = true
         } else {
-            delay(280L)
+            delay(120L)
             settledNonFullscreen = true
         }
     }
@@ -202,6 +209,8 @@ fun VideoPlayerOverlay(
     var fillScreen by remember { mutableStateOf(false) }
     var seekOverlayText by remember { mutableStateOf<String?>(null) }
     var seekSideRight by remember { mutableStateOf<Boolean?>(null) }
+    var lastSeekLabel by remember { mutableStateOf("") }
+    var lastSeekSideRight by remember { mutableStateOf(true) }
     var seekAccumSec by remember { mutableStateOf(0) }
     var lastDoubleTapMs by remember { mutableStateOf(0L) }
     var jumpAheadTargetMs by remember(video.id) { mutableStateOf<Long?>(null) }
@@ -493,23 +502,31 @@ fun VideoPlayerOverlay(
         val pipAnimY = remember { Animatable(0f) }
         val pipVelocityTracker = remember { VelocityTracker() }
         var isDraggingPip by remember { mutableStateOf(false) }
-        val inDismissZone = isDraggingPip && pipAnimY.value > 38f
+        var pipDragX by remember { mutableFloatStateOf(0f) }
+        var pipDragY by remember { mutableFloatStateOf(0f) }
+        val activePipX = if (isDraggingPip) pipDragX else pipAnimX.value
+        val activePipY = if (isDraggingPip) pipDragY else pipAnimY.value
+        val inDismissZone = isDraggingPip && activePipY > 38f
         LaunchedEffect(maxLeftPx, maxUpPx) {
             pipAnimX.snapTo(pipAnimX.value.coerceIn(maxLeftPx, 0f))
             pipAnimY.snapTo(pipAnimY.value.coerceIn(maxUpPx, 0f))
         }
         val snapPipToCorner = { vx: Float, vy: Float ->
-            isDraggingPip = false
+            val startX = if (isDraggingPip) pipDragX else pipAnimX.value
+            val startY = if (isDraggingPip) pipDragY else pipAnimY.value
             val clampedVx = vx.coerceIn(-2400f, 2400f)
             val clampedVy = vy.coerceIn(-2400f, 2400f)
-            if (pipAnimY.value > 38f || (clampedVy > 1100f && pipAnimY.value > 10f)) {
+            if (startY > 38f || (clampedVy > 1100f && startY > 10f)) {
                 pipScope.launch {
-                    pipAnimY.animateTo(pipAnimY.value + 220f, tween(160))
+                    pipAnimX.snapTo(startX)
+                    pipAnimY.snapTo(startY)
+                    isDraggingPip = false
+                    pipAnimY.animateTo(startY + 220f, tween(160))
                     VideoPlayerManager.stopPlayback()
                 }
             } else {
-                val projectedX = pipAnimX.value + clampedVx * 0.18f
-                val projectedY = pipAnimY.value + clampedVy * 0.18f
+                val projectedX = startX + clampedVx * 0.18f
+                val projectedY = startY + clampedVy * 0.18f
                 val targetX = when {
                     clampedVx < -380f -> maxLeftPx
                     clampedVx > 380f -> 0f
@@ -526,8 +543,15 @@ fun VideoPlayerOverlay(
                     dampingRatio = 0.62f,
                     stiffness = 220f
                 )
-                pipScope.launch { pipAnimX.animateTo(targetX, animationSpec = bounceSpec, initialVelocity = clampedVx) }
-                pipScope.launch { pipAnimY.animateTo(targetY, animationSpec = bounceSpec, initialVelocity = clampedVy) }
+                pipScope.launch {
+                    pipAnimX.snapTo(startX)
+                    pipAnimY.snapTo(startY)
+                    isDraggingPip = false
+                    pipAnimX.animateTo(targetX, animationSpec = bounceSpec, initialVelocity = clampedVx)
+                }
+                pipScope.launch {
+                    pipAnimY.animateTo(targetY, animationSpec = bounceSpec, initialVelocity = clampedVy)
+                }
             }
         }
         Surface(
@@ -535,8 +559,8 @@ fun VideoPlayerOverlay(
                 .width(pipWidthDp)
                 .aspectRatio(16f / 9f)
                 .graphicsLayer {
-                    translationX = pipAnimX.value
-                    translationY = pipAnimY.value
+                    translationX = activePipX
+                    translationY = activePipY
                     alpha = if (inDismissZone) 0.55f else 1f
                     val s = if (inDismissZone) 0.90f else 1f
                     scaleX = s
@@ -547,9 +571,11 @@ fun VideoPlayerOverlay(
                     var dragTotalY = 0f
                     detectDragGestures(
                         onDragStart = {
+                            pipDragX = pipAnimX.value
+                            pipDragY = pipAnimY.value
+                            dragTotalX = pipDragX
+                            dragTotalY = pipDragY
                             isDraggingPip = true
-                            dragTotalX = pipAnimX.value
-                            dragTotalY = pipAnimY.value
                             pipVelocityTracker.resetTracking()
                             pipScope.launch {
                                 pipAnimX.stop()
@@ -561,12 +587,8 @@ fun VideoPlayerOverlay(
                             dragTotalX += dragAmount.x
                             dragTotalY += dragAmount.y
                             pipVelocityTracker.addPosition(change.uptimeMillis, Offset(dragTotalX, dragTotalY))
-                            val nx = (pipAnimX.value + dragAmount.x).coerceIn(maxLeftPx - 36f, 36f)
-                            val ny = (pipAnimY.value + dragAmount.y).coerceIn(maxUpPx - 36f, 110f)
-                            pipScope.launch {
-                                pipAnimX.snapTo(nx)
-                                pipAnimY.snapTo(ny)
-                            }
+                            pipDragX = (pipDragX + dragAmount.x).coerceIn(maxLeftPx - 36f, 36f)
+                            pipDragY = (pipDragY + dragAmount.y).coerceIn(maxUpPx - 36f, 110f)
                         },
                         onDragEnd = {
                             val vel = pipVelocityTracker.calculateVelocity()
@@ -746,43 +768,66 @@ fun VideoPlayerOverlay(
     }
 
     // Full Player (Portrait or Landscape Fullscreen) with velocity-tracked draggable sheet
-    var expandDragY by remember(video.id) { mutableStateOf(0f) }
+    var expandDragY by remember(video.id) { mutableFloatStateOf(0f) }
+    var isDraggingSheet by remember(video.id) { mutableStateOf(false) }
     val sheetScope = rememberCoroutineScope()
     val expandOffsetAnim = remember(video.id) { Animatable(0f) }
+    // Live drag-to-exit state for fullscreen center vertical swipe
+    var fullscreenDragY by remember(video.id) { mutableFloatStateOf(0f) }
+    var isDraggingFullscreen by remember(video.id) { mutableStateOf(false) }
+    val fullscreenOffsetAnim = remember(video.id) { Animatable(0f) }
     LaunchedEffect(isExpanded) {
         if (isExpanded) {
+            isDraggingSheet = false
             expandDragY = 0f
             expandOffsetAnim.snapTo(0f)
         }
     }
-    val dragOffset = if (USE_DRAGGABLE_PLAYER_SHEET) expandOffsetAnim.value else expandDragY
+    LaunchedEffect(isFullscreen) {
+        isDraggingFullscreen = false
+        fullscreenDragY = 0f
+        fullscreenOffsetAnim.snapTo(0f)
+    }
+    val dragOffset = if (isDraggingSheet) expandDragY else expandOffsetAnim.value
+    val fsDragOffset = if (isDraggingFullscreen) fullscreenDragY else fullscreenOffsetAnim.value
     val sheetScreenHeightPx = with(LocalDensity.current) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
-    // Continue the sheet from wherever the finger left it, all the way off-screen, THEN hand over
-    // to the mini player (which fades/slides in immediately) instead of snapping back to 0 first.
+    val dockTargetPx = (sheetScreenHeightPx * 0.68f).coerceAtLeast(360f)
+    // Morph the sheet continuously into the bottom-right mini-player dock, then hand over
+    // with zero exit delay so the mini-player matches scale and corner position.
     val minimizeAnimated: (Float) -> Unit = { velY ->
+        val startOffset = if (isDraggingSheet) expandDragY else expandOffsetAnim.value
         sheetScope.launch {
             VideoPlayerManager.skipPlayerExitAnim = true
-            val target = sheetScreenHeightPx / 0.85f + 80f
-            val remaining = (target - expandOffsetAnim.value).coerceAtLeast(1f)
-            val dur = (remaining / velY.coerceAtLeast(2200f) * 1000f).toInt().coerceIn(140, 260)
-            expandOffsetAnim.animateTo(target, tween(dur, easing = FastOutLinearInEasing))
+            expandOffsetAnim.snapTo(startOffset)
+            isDraggingSheet = false
+            expandDragY = 0f
+            val remaining = (dockTargetPx - startOffset).coerceAtLeast(1f)
+            val dur = (remaining / velY.coerceAtLeast(2400f) * 1000f).toInt().coerceIn(130, 240)
+            expandOffsetAnim.animateTo(dockTargetPx, tween(dur, easing = FastOutSlowInEasing))
             VideoPlayerManager.setPlayerExpanded(false)
         }
     }
-    val sheetCornerDp = if (!isFullscreen && dragOffset > 0f) (dragOffset / 18f).coerceIn(0f, 18f).dp else 0.dp
+    val collapseProgress = if (!isFullscreen && dragOffset > 0f) (dragOffset / dockTargetPx).coerceIn(0f, 1f) else 0f
+    val sheetCornerDp = if (!isFullscreen && collapseProgress > 0f) (collapseProgress * 18f).coerceIn(0f, 18f).dp else 0.dp
     Column(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
                 if (!isFullscreen && dragOffset > 0f) {
-                    val p = (dragOffset / (size.height * 0.7f)).coerceIn(0f, 1f)
-                    translationY = dragOffset * 0.85f
-                    alpha = (1f - dragOffset / 900f).coerceIn(0.45f, 1f)
-                    // shrink toward the bottom-right corner where the mini player lives
-                    val s = 1f - 0.18f * p
+                    val p = (dragOffset / dockTargetPx).coerceIn(0f, 1f)
+                    // Physically morph toward the bottom-right mini-player dock without alpha washout
+                    translationY = p * size.height * 0.06f
+                    val s = 1f - 0.56f * p
                     scaleX = s
                     scaleY = s
-                    transformOrigin = TransformOrigin(0.85f, 1f)
+                    transformOrigin = TransformOrigin(0.86f, 0.90f)
+                } else if (isFullscreen && fsDragOffset > 0f) {
+                    val p = (fsDragOffset / (size.height * 0.65f)).coerceIn(0f, 1f)
+                    translationY = fsDragOffset * 0.55f
+                    val s = 1f - 0.16f * p
+                    scaleX = s
+                    scaleY = s
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
                 }
             }
             .clip(RoundedCornerShape(topStart = sheetCornerDp, topEnd = sheetCornerDp))
@@ -814,7 +859,10 @@ fun VideoPlayerOverlay(
                                 seekAccumSec += if (isRight) 10 else -10
                                 lastDoubleTapMs = now
                                 VideoPlayerManager.seekBy(if (isRight) 10_000L else -10_000L)
-                                seekOverlayText = if (seekAccumSec > 0) "+${seekAccumSec}s" else "${seekAccumSec}s"
+                                val label = if (seekAccumSec > 0) "+$seekAccumSec" else "$seekAccumSec"
+                                seekOverlayText = label
+                                lastSeekLabel = label
+                                lastSeekSideRight = isRight
                             } else {
                                 showControls = !showControls
                             }
@@ -831,7 +879,10 @@ fun VideoPlayerOverlay(
                             lastDoubleTapMs = now
                             seekSideRight = isRight
                             VideoPlayerManager.seekBy(if (isRight) 10_000L else -10_000L)
-                            seekOverlayText = if (seekAccumSec > 0) "+${seekAccumSec}s" else "${seekAccumSec}s"
+                            val label = if (seekAccumSec > 0) "+$seekAccumSec" else "$seekAccumSec"
+                            seekOverlayText = label
+                            lastSeekLabel = label
+                            lastSeekSideRight = isRight
                             if (isRight) {
                                 val curPos = VideoPlayerManager.currentPosition.value + 10_000L
                                 val seg = sponsorSegments.firstOrNull { it.startMs <= curPos + 15_000L && it.endMs > curPos + 5_000L }
@@ -870,8 +921,11 @@ fun VideoPlayerOverlay(
                         val velTracker = VelocityTracker()
                         detectVerticalDragGestures(
                             onDragStart = {
-                                totalDragY = 0f
-                                expandDragY = 0f
+                                val currentY = expandOffsetAnim.value.coerceAtLeast(0f)
+                                totalDragY = currentY
+                                expandDragY = currentY
+                                isDraggingSheet = true
+                                sheetScope.launch { expandOffsetAnim.stop() }
                                 velTracker.resetTracking()
                             },
                             onVerticalDrag = { change, dragAmount ->
@@ -880,32 +934,42 @@ fun VideoPlayerOverlay(
                                 velTracker.addPosition(change.uptimeMillis, change.position)
                                 if (totalDragY > 0f) {
                                     expandDragY = totalDragY
-                                    if (USE_DRAGGABLE_PLAYER_SHEET) {
-                                        sheetScope.launch { expandOffsetAnim.snapTo(totalDragY) }
-                                    }
+                                } else {
+                                    expandDragY = 0f
                                 }
                             },
                             onDragEnd = {
                                 val velY = velTracker.calculateVelocity().y
                                 if (totalDragY > 140f || (totalDragY > 40f && velY > 850f)) {
-                                    expandDragY = 0f
                                     minimizeAnimated(velY)
                                 } else {
                                     if (totalDragY < -140f || (totalDragY < -40f && velY < -850f)) {
                                         VideoPlayerManager.setFullscreen(true)
                                     }
+                                    val startY = expandDragY
                                     expandDragY = 0f
                                     if (USE_DRAGGABLE_PLAYER_SHEET) {
                                         sheetScope.launch {
-                                            expandOffsetAnim.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+                                            expandOffsetAnim.snapTo(startY)
+                                            isDraggingSheet = false
+                                            expandOffsetAnim.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 380f))
                                         }
+                                    } else {
+                                        isDraggingSheet = false
                                     }
                                 }
                             },
                             onDragCancel = {
+                                val startY = expandDragY
                                 expandDragY = 0f
                                 if (USE_DRAGGABLE_PLAYER_SHEET) {
-                                    sheetScope.launch { expandOffsetAnim.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f)) }
+                                    sheetScope.launch {
+                                        expandOffsetAnim.snapTo(startY)
+                                        isDraggingSheet = false
+                                        expandOffsetAnim.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 380f))
+                                    }
+                                } else {
+                                    isDraggingSheet = false
                                 }
                             }
                         )
@@ -915,12 +979,22 @@ fun VideoPlayerOverlay(
                         var isRightEdge = false
                         var brightFloat = 0.5f
                         var volFloat = 0.5f
+                        val fsVelTracker = VelocityTracker()
                         detectVerticalDragGestures(
                             onDragStart = { startOffset ->
                                 volumeAccum = 0f
-                                centerSwipeY = 0f
+                                fsVelTracker.resetTracking()
                                 isRightEdge = startOffset.x > size.width * 0.5f
                                 startedInCenter = startOffset.x in (size.width * 0.34f)..(size.width * 0.66f)
+                                if (startedInCenter) {
+                                    val currentFsY = fullscreenOffsetAnim.value.coerceAtLeast(0f)
+                                    centerSwipeY = currentFsY
+                                    fullscreenDragY = currentFsY
+                                    isDraggingFullscreen = true
+                                    sheetScope.launch { fullscreenOffsetAnim.stop() }
+                                } else {
+                                    centerSwipeY = 0f
+                                }
                                 val winBright = activity?.window?.attributes?.screenBrightness ?: -1f
                                 brightFloat = if (winBright >= 0f) {
                                     winBright.coerceIn(0.02f, 1.0f)
@@ -939,6 +1013,8 @@ fun VideoPlayerOverlay(
                                 change.consume()
                                 if (startedInCenter) {
                                     centerSwipeY += dragAmount
+                                    fsVelTracker.addPosition(change.uptimeMillis, change.position)
+                                    fullscreenDragY = centerSwipeY.coerceAtLeast(0f)
                                     return@detectVerticalDragGestures
                                 }
                                 val deltaFrac = -dragAmount / size.height.coerceAtLeast(1).toFloat()
@@ -962,8 +1038,32 @@ fun VideoPlayerOverlay(
                                 }
                             },
                             onDragEnd = {
-                                if (startedInCenter && centerSwipeY > 120f) {
-                                    VideoPlayerManager.setFullscreen(false)
+                                if (startedInCenter) {
+                                    val velY = fsVelTracker.calculateVelocity().y
+                                    if (centerSwipeY > 120f || (centerSwipeY > 45f && velY > 850f)) {
+                                        isDraggingFullscreen = false
+                                        fullscreenDragY = 0f
+                                        VideoPlayerManager.setFullscreen(false)
+                                    } else {
+                                        val startY = fullscreenDragY
+                                        fullscreenDragY = 0f
+                                        sheetScope.launch {
+                                            fullscreenOffsetAnim.snapTo(startY)
+                                            isDraggingFullscreen = false
+                                            fullscreenOffsetAnim.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 380f))
+                                        }
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                if (startedInCenter) {
+                                    val startY = fullscreenDragY
+                                    fullscreenDragY = 0f
+                                    sheetScope.launch {
+                                        fullscreenOffsetAnim.snapTo(startY)
+                                        isDraggingFullscreen = false
+                                        fullscreenOffsetAnim.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 380f))
+                                    }
                                 }
                             }
                         )
@@ -1131,39 +1231,44 @@ fun VideoPlayerOverlay(
                 }
             }
 
-            // Double-tap seek feedback half-screen ripple with directional chevrons
-            if (seekOverlayText != null) {
-                val isRight = seekSideRight == true
-                Box(
-                    modifier = Modifier
-                        .align(if (isRight) Alignment.CenterEnd else Alignment.CenterStart)
-                        .fillMaxWidth(0.46f)
-                        .fillMaxHeight()
-                        .clip(
-                            RoundedCornerShape(
-                                topStart = if (isRight) 140.dp else 0.dp,
-                                bottomStart = if (isRight) 140.dp else 0.dp,
-                                topEnd = if (isRight) 0.dp else 140.dp,
-                                bottomEnd = if (isRight) 0.dp else 140.dp
-                            )
-                        )
-                        .background(Color.White.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center
+            // Compact double-tap seek indicator (clean +10 / -10 pill, no half-screen flash)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = seekOverlayText != null,
+                enter = fadeIn(tween(100)) + scaleIn(initialScale = 0.85f, animationSpec = tween(120)),
+                exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.9f, animationSpec = tween(140)),
+                modifier = Modifier
+                    .align(if (lastSeekSideRight) Alignment.CenterEnd else Alignment.CenterStart)
+                    .padding(horizontal = 36.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Black.copy(alpha = 0.62f)
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (!lastSeekSideRight) {
+                            Icon(
+                                imageVector = Icons.Default.FastRewind,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                         Text(
-                            text = if (isRight) "»»" else "««",
+                            text = lastSeekLabel,
                             color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        seekOverlayText?.let {
-                            Text(
-                                text = it,
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp
+                        if (lastSeekSideRight) {
+                            Icon(
+                                imageVector = Icons.Default.FastForward,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
@@ -1389,23 +1494,21 @@ fun VideoPlayerOverlay(
                 }
             } else {
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = showControls && !isScreenLocked,
+                    visible = showControls && !isScreenLocked && !isPipTransitioning && collapseProgress < 0.25f,
                     enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
                     exit = fadeOut(tween(160, easing = FastOutSlowInEasing)),
                     modifier = Modifier.fillMaxSize()
                 ) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.22f))
+                    modifier = Modifier.fillMaxSize()
                 ) {
-                // Top bar with gradient scrim (Minimize + Fullscreen Title + Autoplay/CC/Lock/Settings)
+                // Top bar with subtle feather scrim (no heavy black panel covering video)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
                             brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                                colors = listOf(Color.Black.copy(alpha = 0.68f), Color.Transparent)
+                                colors = listOf(Color.Black.copy(alpha = 0.30f), Color.Transparent)
                             )
                         )
                         .padding(horizontal = 6.dp, vertical = 4.dp)
@@ -2067,6 +2170,7 @@ fun VideoPlayerOverlay(
     if (showDescription) {
         ModalBottomSheet(
             onDismissRequest = { showDescription = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.onSurface
         ) {
@@ -2230,6 +2334,7 @@ fun VideoPlayerOverlay(
     if (showQueueSheet) {
         ModalBottomSheet(
             onDismissRequest = { showQueueSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.onSurface
         ) {
@@ -2316,7 +2421,10 @@ fun VideoPlayerOverlay(
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Download Quality", color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     listOf(
                         Triple("2160p (4K)", 2160, false),
                         Triple("1440p (2K)", 1440, false),
@@ -2368,7 +2476,10 @@ fun VideoPlayerOverlay(
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Save to Playlist", color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = newPlName,
@@ -2414,12 +2525,14 @@ fun VideoPlayerOverlay(
     if (showSettingsDialog) {
         ModalBottomSheet(
             onDismissRequest = { showSettingsDialog = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.onSurface
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp, vertical = 8.dp)
                     .padding(bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -2495,7 +2608,7 @@ fun VideoPlayerOverlay(
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Video Quality", color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold) },
             text = {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2559,7 +2672,7 @@ fun VideoPlayerOverlay(
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Captions", color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold) },
             text = {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2663,7 +2776,7 @@ fun VideoPlayerOverlay(
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Playback Speed (${String.format("%.2f", speed)}x)", color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold) },
             text = {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Slider(
                         value = speed,
                         onValueChange = { raw ->
@@ -2725,7 +2838,7 @@ fun VideoPlayerOverlay(
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Sleep Timer", color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold) },
             text = {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     opts.forEach { (mins, label) ->
                         Row(
                             modifier = Modifier
@@ -2757,7 +2870,7 @@ fun VideoPlayerOverlay(
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Share Video", color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold) },
             text = {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2939,7 +3052,11 @@ private fun PlayerSeekBarSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.45f))
+                .background(
+                    brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.36f))
+                    )
+                )
                 .padding(horizontal = 10.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
